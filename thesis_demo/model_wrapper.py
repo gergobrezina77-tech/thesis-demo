@@ -16,6 +16,7 @@ from src.global_cfg import set_cfg
 from src.loss import get_losses
 from src.misc.image_io import prep_image
 from src.model.decoder import get_decoder
+from src.model.decoder.decoder import DecoderOutput
 from src.model.encoder import get_encoder
 from src.model.model_wrapper import ModelWrapper
 from src.model.types import Gaussians
@@ -136,6 +137,9 @@ class OverfitWrapper(ModelWrapper):
             self._zeroshot[tag] = (metrics, rgb)
         zeroshot_metrics, zeroshot_rgb = self._zeroshot[tag]
         metrics["psnr_gain"] = metrics["psnr"] - zeroshot_metrics["psnr"]
+
+        # Same formula as the training `loss/total` (MSE + LPIPS), on views never trained on.
+        metrics["loss"] = photometric_loss(self, DecoderOutput(rgb[None], None), batch, g, self.global_step).item()
         for name, value in metrics.items():
             self.log(f"val/{tag}/{name}", value, add_dataloader_idx=False)
         if self.logger is not None and hasattr(self.logger, "log_image"):
@@ -155,6 +159,17 @@ class OverfitWrapper(ModelWrapper):
     def on_save_checkpoint(self, checkpoint) -> None:
         # Only the trained head is stored; DepthSplat comes from the pretrained checkpoint.
         checkpoint["state_dict"] = {k: v for k, v in checkpoint["state_dict"].items() if k.startswith(TRAINABLE)}
+
+
+def photometric_loss(wrapper: OverfitWrapper, output: DecoderOutput, batch: dict, g: Gaussians, step: int) -> Tensor:
+    # The upstream training losses (MSE + LPIPS) with the arguments `ModelWrapper.training_step` passes.
+    total = 0.0
+    for loss_fn in wrapper.losses:
+        kwargs = {"valid_depth_mask": None}
+        if loss_fn.name == "mse":
+            kwargs.update(l1_loss=wrapper.train_cfg.l1_loss, clamp_large_error=wrapper.train_cfg.train_ignore_large_loss)
+        total = total + loss_fn.forward(output, batch, g, step, **kwargs)
+    return total
 
 
 @torch.no_grad()

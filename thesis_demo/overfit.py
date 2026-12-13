@@ -17,7 +17,7 @@ from . import REPO_ROOT
 from .data import OverfitDataModule, RenderedScene
 from .gt_gaussians import load_ply
 from .losses import Loss3D
-from .model_wrapper import OverfitWrapper, build_model, final_gaussians, load_cfg
+from .model_wrapper import OverfitWrapper, build_model, final_gaussians, load_cfg, photometric_loss
 
 
 def build_loss3d(cfg: DictConfig, scene: RenderedScene) -> Loss3D:
@@ -35,12 +35,7 @@ def calibrate_lambda_3d(wrapper: OverfitWrapper, example: dict) -> float:
     g = final_gaussians(wrapper.encoder(batch["context"], 0, deterministic=False))
     t = batch["target"]
     out = wrapper.decoder.forward(g, t["extrinsics"], t["intrinsics"], t["near"], t["far"], (h, w))
-    photo = 0.0
-    for loss_fn in wrapper.losses:
-        kwargs = {"valid_depth_mask": None}
-        if loss_fn.name == "mse":
-            kwargs.update(l1_loss=wrapper.train_cfg.l1_loss, clamp_large_error=wrapper.train_cfg.train_ignore_large_loss)
-        photo = photo + loss_fn.forward(out, batch, g, 0, **kwargs).item()
+    photo = photometric_loss(wrapper, out, batch, g, 0).item()
     loss_3d = wrapper.loss3d(g.means[-1], g.covariances[-1], g.opacities[-1])["total"].item()
     return photo / loss_3d
 
