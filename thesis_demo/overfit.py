@@ -20,8 +20,8 @@ from .losses import Loss3D
 from .model_wrapper import OverfitWrapper, build_model, final_gaussians, load_cfg, photometric_loss
 
 
-def build_loss3d(cfg: DictConfig, scene: RenderedScene) -> Loss3D:
-    gt = scene.observed_gt(load_ply(REPO_ROOT / cfg.scene.train.gt_ply), cfg.loss3d.visibility_tol, cfg.loss3d.num_gt_samples)
+def build_loss3d(cfg: DictConfig, scene: RenderedScene, role: str = "train") -> Loss3D:
+    gt = scene.observed_gt(load_ply(REPO_ROOT / cfg.scene[role].gt_ply), cfg.loss3d.visibility_tol, cfg.loss3d.num_gt_samples)
     print(f"loss_3d: {gt.means.shape[0]} observed GT Gaussians")
     return Loss3D(gt.means, gt.scales, gt.opacities, cfg.loss3d.chunk)
 
@@ -35,7 +35,7 @@ def calibrate_lambda_3d(wrapper: OverfitWrapper, example: dict) -> float:
     g = final_gaussians(wrapper.encoder(batch["context"], 0, deterministic=False))
     t = batch["target"]
     out = wrapper.decoder.forward(g, t["extrinsics"], t["intrinsics"], t["near"], t["far"], (h, w))
-    photo = photometric_loss(wrapper, out, batch, g, 0).item()
+    photo = sum(photometric_loss(wrapper, out, batch, g, 0).values()).item()
     loss_3d = wrapper.loss3d(g.means[-1], g.covariances[-1], g.opacities[-1])["total"].item()
     return photo / loss_3d
 
@@ -65,6 +65,10 @@ def main() -> None:
         wrapper.lambda_3d = calibrate_lambda_3d(wrapper, data.train_scene.example("target")) if auto else float(cfg.loss3d.lambda_3d)
         cfg.loss3d.lambda_3d = wrapper.lambda_3d
         print(f"lambda_3d = {wrapper.lambda_3d:.6g}")
+
+        # Validation 3D loss: the training GT for held-out views (same context), the val scene's own GT.
+        wrapper.val_loss3d["heldout"] = loss3d
+        wrapper.val_loss3d["valscene"] = build_loss3d(cfg, data.val_scene, "val")
 
     # Validation tracks the Chamfer variants to the observed GT of the scene each loader shows.
     for tag, role, scene in (("heldout", "train", data.train_scene), ("valscene", "val", data.val_scene)):

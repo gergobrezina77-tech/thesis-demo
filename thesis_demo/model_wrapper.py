@@ -102,6 +102,7 @@ class OverfitWrapper(ModelWrapper):
         self._last_output = None
         self.encoder.register_forward_hook(self._capture)
         self.val_gt: dict[str, GTGaussians] = {}
+        self.val_loss3d = nn.ModuleDict()
         self._zeroshot: dict[str, tuple[dict[str, float], Tensor]] = {}
 
     def _capture(self, module, inputs, output) -> None:
@@ -115,16 +116,27 @@ class OverfitWrapper(ModelWrapper):
         self.encoder.gaussian_head.train(mode)
         return self
 
+    def log(self, name: str, value, *args, **kwargs) -> None:
+        # Upstream `training_step` logs `loss/<name>` and `loss/total`; file them as `train/loss/<name>`
+        # and `train/loss/photo`, so train and validation share one loss naming.
+        if name.startswith("loss/"):
+            name = "train/loss/" + ("photo" if name == "loss/total" else name.removeprefix("loss/"))
+        super().log(name, value, *args, **kwargs)
+
+    def log_loss3d(self, prefix: str, terms: dict[str, Tensor], **kwargs) -> Tensor:
+        # Unweighted 3D terms plus the weighted part `lambda_3d * loss_3d` that enters the total.
+        for name in ("chamfer", "opacity", "scale"):
+            self.log(f"{prefix}/loss/3d_{name}", terms[name], **kwargs)
+        weighted = self.lambda_3d * terms["total"]
+        self.log(f"{prefix}/loss/3d", weighted, **kwargs)
+        return weighted
+
     def training_step(self, batch, batch_idx):
         total = super().training_step(batch, batch_idx)
-        if self.loss3d is None:
-            return total
-        g = final_gaussians(self._last_output)
-        terms = self.loss3d(g.means[-1], g.covariances[-1], g.opacities[-1])
-        for name, value in terms.items():
-            self.log(f"loss/3d_{name}", value)
-        total = total + self.lambda_3d * terms["total"]
-        self.log("loss/total_with_3d", total)
+        if self.loss3d is not None:
+            g = final_gaussians(self._last_output)
+            total = total + self.log_loss3d("train", self.loss3d(g.means[-1], g.covariances[-1], g.opacities[-1]))
+        self.log("train/loss/total", total)
         return total
 
     def validation_step(self, batch, batch_idx, dataloader_idx: int = 0):
@@ -140,10 +152,19 @@ class OverfitWrapper(ModelWrapper):
         zeroshot_metrics, zeroshot_rgb = self._zeroshot[tag]
         metrics["psnr_gain"] = metrics["psnr"] - zeroshot_metrics["psnr"]
 
-        # Same formula as the training `loss/total` (MSE + LPIPS), on views never trained on.
-        metrics["loss"] = photometric_loss(self, DecoderOutput(rgb[None], None), batch, g, self.global_step).item()
         for name, value in metrics.items():
             self.log(f"val/{tag}/{name}", value, add_dataloader_idx=False)
+
+        # The training loss terms, on views never trained on; the 3D terms against this scene's GT.
+        photo = photometric_loss(self, DecoderOutput(rgb[None], None), batch, g, self.global_step)
+        for name, value in photo.items():
+            self.log(f"val/{tag}/loss/{name}", value, add_dataloader_idx=False)
+        total = sum(photo.values())
+        self.log(f"val/{tag}/loss/photo", total, add_dataloader_idx=False)
+        if tag in self.val_loss3d:
+            terms = self.val_loss3d[tag](g.means[0], g.covariances[0], g.opacities[0])
+            total = total + self.log_loss3d(f"val/{tag}", terms, add_dataloader_idx=False)
+        self.log(f"val/{tag}/loss/total", total, add_dataloader_idx=False)
         if self.logger is not None and hasattr(self.logger, "log_image"):
             grid = comparison_grid(batch["target"]["image"][0], zeroshot_rgb, rgb, batch["target"]["depth"][0], depth)
             caption = f"step {self.global_step}: GT | step 0 | step {self.global_step} | error x4 | GT depth | depth"
@@ -163,15 +184,15 @@ class OverfitWrapper(ModelWrapper):
         checkpoint["state_dict"] = {k: v for k, v in checkpoint["state_dict"].items() if k.startswith(TRAINABLE)}
 
 
-def photometric_loss(wrapper: OverfitWrapper, output: DecoderOutput, batch: dict, g: Gaussians, step: int) -> Tensor:
-    # The upstream training losses (MSE + LPIPS) with the arguments `ModelWrapper.training_step` passes.
-    total = 0.0
+def photometric_loss(wrapper: OverfitWrapper, output: DecoderOutput, batch: dict, g: Gaussians, step: int) -> dict[str, Tensor]:
+    # The upstream training losses (MSE, LPIPS) with the arguments `ModelWrapper.training_step` passes.
+    terms = {}
     for loss_fn in wrapper.losses:
         kwargs = {"valid_depth_mask": None}
         if loss_fn.name == "mse":
             kwargs.update(l1_loss=wrapper.train_cfg.l1_loss, clamp_large_error=wrapper.train_cfg.train_ignore_large_loss)
-        total = total + loss_fn.forward(output, batch, g, step, **kwargs)
-    return total
+        terms[loss_fn.name] = loss_fn.forward(output, batch, g, step, **kwargs)
+    return terms
 
 
 @torch.no_grad()
