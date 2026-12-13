@@ -1,11 +1,11 @@
 # GT 3DGS from the DL3DV-GS part of SceneSplat-49K (gated, request access first):
 #   https://huggingface.co/datasets/ShapeSplats/dl3dv_10k_3dgs_new  (<NK>/<dl3dv key>/point_cloud/iteration_30000/point_cloud.ply)
-# The key must also exist in the DepthSplat-format DL3DV chunks, which provide cameras and real frames.
+# Both are DL3DV benchmark (test) scenes, unseen by the backbone; chunks: /mnt/hdd/depthsplat/datasets/dl3dv/test.
 train:
-  scene_key: ff592398657b3dfe94153332861985194a3e3c9d199c4a3a27a0ce4038e81ade  # DL3DV-GS 2K, local test chunk 000001
+  scene_key: ff592398657b3dfe94153332861985194a3e3c9d199c4a3a27a0ce4038e81ade  # DL3DV-GS 2K, chunk 000047
   gt_ply: datasets/scenesplat/ff592398657b3dfe94153332861985194a3e3c9d199c4a3a27a0ce4038e81ade/point_cloud/iteration_30000/point_cloud.ply
   rendered: datasets/rendered/train.pt
 val:
-  scene_key: ???  # second DL3DV-GS scene with local chunk frames, disjoint from train
-  gt_ply: datasets/scenesplat/val/point_cloud/iteration_30000/point_cloud.ply
+  scene_key: 032dee9fb0a8bc1b90871dc5fe950080d0bcd3caf166447f44e60ca50ac04ec7  # DL3DV-GS 2K, chunk 000000
+  gt_ply: datasets/scenesplat/032dee9fb0a8bc1b90871dc5fe950080d0bcd3caf166447f44e60ca50ac04ec7/point_cloud/iteration_30000/point_cloud.ply
   rendered: datasets/rendered/val.pt

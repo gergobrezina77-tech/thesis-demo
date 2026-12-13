@@ -1,16 +1,18 @@
 """Render the context, target, and held-out views of one GT 3DGS scene.
 
-Cameras (and the real frames for the fidelity check) come from the scene's DepthSplat-format
-DL3DV chunk. Usage (keys of `configs/overfit/render.yaml`, overridable as `key=value`):
+Cameras come from the scene's SceneSplat `cameras.json` (the GT 3DGS frame); the DepthSplat-format
+DL3DV chunk only supplies the real frames for the fidelity check, as its poses live in another
+world frame. Usage (keys of `configs/overfit/render.yaml`, overridable as `key=value`):
 
     python -m thesis_demo.render_gt_views gt_ply=... chunk=... scene_key=... out=...
 """
+import json
 from io import BytesIO
 from pathlib import Path
 
 import torch
 import torchvision.transforms.functional as TF
-from einops import rearrange, repeat
+from einops import repeat
 from jaxtyping import Float
 from omegaconf import OmegaConf
 from PIL import Image
@@ -23,18 +25,20 @@ from src.evaluation.metrics import compute_psnr
 from src.model.decoder.cuda_splatting import render_cuda
 
 
-def convert_poses(poses: Float[Tensor, "view 18"]) -> tuple[Tensor, Tensor]:
-    # Same as upstream DatasetDL3DV.convert_poses: normalized K and OpenCV c2w.
-    v = poses.shape[0]
-    intrinsics = repeat(torch.eye(3), "i j -> v i j", v=v).clone()
-    fx, fy, cx, cy = poses[:, :4].T
-    intrinsics[:, 0, 0] = fx
-    intrinsics[:, 1, 1] = fy
-    intrinsics[:, 0, 2] = cx
-    intrinsics[:, 1, 2] = cy
-    w2c = repeat(torch.eye(4), "i j -> v i j", v=v).clone()
-    w2c[:, :3] = rearrange(poses[:, 6:], "v (i j) -> v i j", i=3, j=4)
-    return w2c.inverse(), intrinsics
+def load_cameras(path: Path, frames: list[int]) -> tuple[Tensor, Tensor]:
+    # 3DGS `cameras.json`: OpenCV camera-to-world (`rotation`, `position`) and pixel focal lengths
+    # with a centered principal point; frame i is `frame_{i+1:05d}.png`, as in the chunk.
+    cams = {c["img_name"]: c for c in json.loads(path.read_text())}
+    extrinsics = repeat(torch.eye(4), "i j -> v i j", v=len(frames)).clone()
+    intrinsics = repeat(torch.eye(3), "i j -> v i j", v=len(frames)).clone()
+    for n, i in enumerate(frames):
+        c = cams[f"frame_{i + 1:05d}.png"]
+        extrinsics[n, :3, :3] = torch.tensor(c["rotation"])
+        extrinsics[n, :3, 3] = torch.tensor(c["position"])
+        intrinsics[n, 0, 0] = c["fx"] / c["width"]
+        intrinsics[n, 1, 1] = c["fy"] / c["height"]
+        intrinsics[n, :2, 2] = 0.5
+    return extrinsics, intrinsics
 
 
 @torch.no_grad()
@@ -81,7 +85,7 @@ def main() -> None:
     if len(set(frames)) != len(frames):
         raise ValueError("context, target, and held-out frames must be disjoint")
 
-    extrinsics, intrinsics = convert_poses(example["cameras"][frames])
+    extrinsics, intrinsics = load_cameras(Path(cfg.gt_ply).parents[2] / "cameras.json", frames)
     real = torch.stack([TF.to_tensor(Image.open(BytesIO(example["images"][i].numpy().tobytes()))) for i in frames])
     real, intrinsics = rescale_and_crop(real, intrinsics, shape, None)
 

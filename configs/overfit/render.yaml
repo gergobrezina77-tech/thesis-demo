@@ -1,6 +1,6 @@
 # python -m thesis_demo.render_gt_views gt_ply=... chunk=... scene_key=... out=... context=[..] target=[..] heldout=[..]
-gt_ply: ???
-chunk: ???  # DepthSplat-format DL3DV .torch chunk holding scene_key
+gt_ply: ???  # <scene>/point_cloud/iteration_30000/point_cloud.ply; cameras from <scene>/cameras.json
+chunk: ???  # DepthSplat-format DL3DV .torch chunk holding scene_key (real frames only)
 scene_key: ???
 out: ???
 context: ???  # frame indices, 2 views
