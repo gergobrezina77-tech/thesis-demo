@@ -68,7 +68,7 @@ def main() -> None:
         per_split = {}
         for split in ("target", "heldout"):
             batch = move_data_to_device(default_collate([scene.example(split)]), "cuda")
-            per_split[split], g, _ = evaluate_batch(wrapper, batch)
+            per_split[split], g, _, _ = evaluate_batch(wrapper, batch)
 
         # The Gaussians depend on the context views only, so both splits share them.
         results["scenes"][role] = {

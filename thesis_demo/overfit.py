@@ -8,6 +8,7 @@ import torch
 from lightning_fabric.utilities.apply_func import move_data_to_device
 from omegaconf import DictConfig, OmegaConf
 from pytorch_lightning import Trainer
+from pytorch_lightning.callbacks import ModelCheckpoint
 from pytorch_lightning.loggers import WandbLogger
 from pytorch_lightning.plugins import MixedPrecision
 from torch.utils.data import default_collate
@@ -70,6 +71,11 @@ def main() -> None:
         cfg.loss3d.lambda_3d = wrapper.lambda_3d
         print(f"lambda_3d = {wrapper.lambda_3d:.6g}")
 
+    # Validation tracks Chamfer to the observed GT of the scene each loader shows.
+    for tag, role, scene in (("heldout", "train", data.train_scene), ("valscene", "val", data.val_scene)):
+        gt = load_ply(REPO_ROOT / cfg.scene[role].gt_ply)
+        wrapper.val_gt_means[tag] = scene.observed_gt(gt, cfg.loss3d.visibility_tol, cfg.eval.num_gt_samples).means
+
     # 16-mixed as in Approach 2: a small initial loss scale, the default 65536 overflows covariance grads.
     plugins = [] if str(cfg.precision) == "32" else [
         MixedPrecision("16-mixed", "cuda", torch.amp.GradScaler("cuda", init_scale=2**10)),
@@ -77,8 +83,11 @@ def main() -> None:
     trainer = Trainer(
         accelerator="gpu", devices=1, max_steps=cfg.max_steps, logger=build_logger(cfg, output_dir),
         val_check_interval=cfg.val_every_n_steps, check_val_every_n_epoch=None, num_sanity_val_steps=0,
-        gradient_clip_val=0.5, log_every_n_steps=10, enable_checkpointing=False, enable_progress_bar=False,
-        plugins=plugins,
+        gradient_clip_val=0.5, log_every_n_steps=10, enable_progress_bar=False, plugins=plugins,
+        callbacks=[ModelCheckpoint(
+            output_dir / "checkpoints", filename="step_{step}", every_n_train_steps=cfg.ckpt_every_n_steps,
+            save_top_k=-1, auto_insert_metric_name=False,
+        )],
     )
 
     # Step-0 validation gives the zero-shot point of every validation curve.

@@ -1,21 +1,26 @@
 from pathlib import Path
 
+import numpy as np
 import torch
 from hydra import compose, initialize_config_dir
+from jaxtyping import Float
 from omegaconf import DictConfig, OmegaConf
 from torch import Tensor, nn
 
 from . import REPO_ROOT, UPSTREAM_ROOT
 from .data import VAL_TAGS
-from .losses import Loss3D
+from .losses import Loss3D, chamfer
 from src.config import RootCfg, load_typed_root_config
 from src.evaluation.metrics import compute_lpips, compute_psnr, compute_ssim
 from src.global_cfg import set_cfg
 from src.loss import get_losses
+from src.misc.image_io import prep_image
 from src.model.decoder import get_decoder
 from src.model.encoder import get_encoder
 from src.model.model_wrapper import ModelWrapper
 from src.model.types import Gaussians
+from src.visualization.color_map import apply_color_map_to_image
+from src.visualization.layout import add_border, hcat, vcat
 
 TRAINABLE = "encoder.gaussian_head."
 
@@ -94,6 +99,8 @@ class OverfitWrapper(ModelWrapper):
             param.requires_grad = name.startswith(TRAINABLE)
         self._last_output = None
         self.encoder.register_forward_hook(self._capture)
+        self.val_gt_means: dict[str, Tensor] = {}
+        self._zeroshot: dict[str, tuple[dict[str, float], Tensor]] = {}
 
     def _capture(self, module, inputs, output) -> None:
         self._last_output = output
@@ -120,13 +127,21 @@ class OverfitWrapper(ModelWrapper):
 
     def validation_step(self, batch, batch_idx, dataloader_idx: int = 0):
         tag = VAL_TAGS[dataloader_idx]
-        metrics, _, rgb = evaluate_batch(self, batch)
+        metrics, g, rgb, depth = evaluate_batch(self, batch)
+        if tag in self.val_gt_means:
+            metrics["chamfer"] = chamfer(g.means[0].float(), self.val_gt_means[tag].to(g.means.device))[0].item()
+
+        # The first validation (step 0, before any update) is the zero-shot reference.
+        if tag not in self._zeroshot:
+            self._zeroshot[tag] = (metrics, rgb)
+        zeroshot_metrics, zeroshot_rgb = self._zeroshot[tag]
+        metrics["psnr_gain"] = metrics["psnr"] - zeroshot_metrics["psnr"]
         for name, value in metrics.items():
             self.log(f"val/{tag}/{name}", value, add_dataloader_idx=False)
         if self.logger is not None and hasattr(self.logger, "log_image"):
-            gt = torch.cat(list(batch["target"]["image"][0]), dim=-1)
-            pred = torch.cat(list(rgb), dim=-1)
-            self.logger.log_image(f"val/{tag}/gt_vs_pred", [torch.cat([gt, pred], dim=-2)], step=self.global_step)
+            grid = comparison_grid(batch["target"]["image"][0], zeroshot_rgb, rgb, batch["target"]["depth"][0], depth)
+            caption = f"step {self.global_step}: GT | step 0 | step {self.global_step} | error x4 | GT depth | depth"
+            self.logger.log_image(f"val/{tag}/comparison", [grid], step=self.global_step, caption=[caption])
 
     def configure_optimizers(self):
         params = [p for p in self.parameters() if p.requires_grad]
@@ -143,7 +158,33 @@ class OverfitWrapper(ModelWrapper):
 
 
 @torch.no_grad()
-def evaluate_batch(wrapper: OverfitWrapper, batch: dict) -> tuple[dict[str, float], Gaussians, Tensor]:
+def comparison_grid(
+    gt: Float[Tensor, "view 3 h w"],
+    zeroshot: Float[Tensor, "view 3 h w"],
+    pred: Float[Tensor, "view 3 h w"],
+    gt_depth: Float[Tensor, "view h w"],
+    depth: Float[Tensor, "view h w"],
+    max_views: int = 2,
+) -> np.ndarray:
+    # One row per target view: GT | step 0 | current | |error| x4 | GT depth | depth (inverse depth,
+    # both scaled by the 95th percentile of the GT, so the two depth maps are comparable).
+    rows = []
+    for v in range(min(max_views, gt.shape[0])):
+        valid = gt_depth[v] > 0
+        disp_gt = torch.where(valid, 1 / gt_depth[v].clamp(min=1e-6), torch.zeros_like(gt_depth[v]))
+        vmax = disp_gt[valid].quantile(0.95) if valid.any() else disp_gt.new_tensor(1.0)
+        disp = 1 / depth[v].clamp(min=1e-6)
+        error = ((pred[v] - gt[v]).abs().mean(0) * 4).clamp(0, 1)
+        rows.append(hcat(
+            gt[v], zeroshot[v].to(gt), pred[v],
+            apply_color_map_to_image(error), apply_color_map_to_image((disp_gt / vmax).clamp(0, 1)),
+            apply_color_map_to_image((disp / vmax).clamp(0, 1)),
+        ))
+    return prep_image(add_border(vcat(*rows)))
+
+
+@torch.no_grad()
+def evaluate_batch(wrapper: OverfitWrapper, batch: dict) -> tuple[dict[str, float], Gaussians, Tensor, Tensor]:
     # Photometric metrics and depth L1 to the GT depth on the target views of one batch.
     batch = wrapper.data_shim(batch)
     _, _, _, h, w = batch["target"]["image"].shape
@@ -158,7 +199,7 @@ def evaluate_batch(wrapper: OverfitWrapper, batch: dict) -> tuple[dict[str, floa
         "lpips": compute_lpips(rgb_gt, rgb).mean().item(),
         "depth_l1": (out.depth[0] - t["depth"][0]).abs()[valid].mean().item(),
     }
-    return metrics, g, rgb
+    return metrics, g, rgb, out.depth[0]
 
 
 def build_model(cfg: DictConfig, loss3d: Loss3D | None = None) -> OverfitWrapper:
