@@ -1,0 +1,36 @@
+# python -m thesis_demo.overfit run=photo|photo3d [key=value ...]; scene paths come from scene.yaml.
+run: photo  # photo: photometric loss only, photo3d: + lambda_3d * loss_3d
+output_dir: null  # default outputs/<run>
+pretrained: pretrained/depthsplat-gs-base-re10kdl3dv-448x768-randview2-6-f8ddd845.pth
+
+# Upstream Hydra overrides matching the checkpoint (README, base re10kdl3dv model).
+upstream_overrides:
+  - dataset.image_shape=[256,448]
+  - model.encoder.num_scales=2
+  - model.encoder.upsample_factor=4
+  - model.encoder.lowest_feature_resolution=8
+  - model.encoder.monodepth_vit_type=vitb
+  - model.encoder.gaussian_adapter.gaussian_scale_max=0.1
+  - model.encoder.supervise_intermediate_depth=false
+  - model.encoder.return_depth=true
+
+seed: 111123
+max_steps: 2000
+val_every_n_steps: 100
+lr: 2.e-4  # gaussian_head only, OneCycle as upstream
+precision: 16-mixed  # 16-mixed (as Approach 2) | 32; adapter and rasterizer always run in FP32
+
+loss3d:
+  lambda_3d: auto  # auto: equal to the photometric loss at step 0
+  num_gt_samples: 100000
+  visibility_tol: 0.05
+  chunk: 1024
+
+eval:
+  ckpt: null  # null evaluates the pretrained (zero-shot) model
+  num_gt_samples: 200000
+
+wandb:
+  entity: Thesis  # thesis W&B team, never FelixGreg
+  project: thesis-demo
+  mode: online  # online | offline | disabled

@@ -1,0 +1,12 @@
+# python -m thesis_demo.render_gt_views gt_ply=... chunk=... scene_key=... out=... context=[..] target=[..] heldout=[..]
+gt_ply: ???
+chunk: ???  # DepthSplat-format DL3DV .torch chunk holding scene_key
+scene_key: ???
+out: ???
+context: ???  # frame indices, 2 views
+target: ???  # 4 views
+heldout: ???  # novel views, disjoint from context and target
+image_shape: [256, 448]
+near: 0.5  # upstream DL3DV near/far
+far: 200.0
+sh_degree: 2  # stock rasterizer limit; GT degree 3 is dropped
