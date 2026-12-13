@@ -8,17 +8,15 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from jaxtyping import Float
 from lightning_fabric.utilities.apply_func import move_data_to_device
 from plyfile import PlyData, PlyElement
 from scipy.spatial.transform import Rotation
-from torch import Tensor
 from torch.utils.data import default_collate
 
 from . import REPO_ROOT
 from .data import RenderedScene
 from .gt_gaussians import load_ply
-from .losses import chamfer
+from .losses import chamfer_metrics
 from .model_wrapper import build_model, evaluate_batch, load_cfg, load_head
 from .sh import e3nn_to_standard_sh
 from src.model.ply_export import construct_list_of_attributes
@@ -45,12 +43,6 @@ def export_ply(g: Gaussians, path: Path) -> None:
     PlyData([PlyElement.describe(elements, "vertex")]).write(str(path))
 
 
-@torch.no_grad()
-def chamfer_to_gt(g: Gaussians, gt_means: Float[Tensor, "m 3"]) -> float:
-    loss, _ = chamfer(g.means[0].float(), gt_means.to(g.means.device))
-    return loss.item()
-
-
 def main() -> None:
     cfg = load_cfg()
     name = cfg.run if cfg.eval.ckpt is not None else "zeroshot"
@@ -75,7 +67,7 @@ def main() -> None:
             "scene": scene.name,
             "num_gaussians": int(g.means.shape[1]),
             "num_gt_gaussians_observed": int(gt.means.shape[0]),
-            "chamfer": chamfer_to_gt(g, gt.means),
+            **chamfer_metrics(g.means[0].float(), g.opacities[0].float(), gt.means.cuda(), gt.opacities.cuda()),
             **per_split,
         }
         export_ply(g, output_dir / ("gaussians.ply" if role == "train" else "gaussians_val.ply"))

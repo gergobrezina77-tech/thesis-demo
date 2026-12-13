@@ -66,10 +66,10 @@ def main() -> None:
         cfg.loss3d.lambda_3d = wrapper.lambda_3d
         print(f"lambda_3d = {wrapper.lambda_3d:.6g}")
 
-    # Validation tracks Chamfer to the observed GT of the scene each loader shows.
+    # Validation tracks the Chamfer variants to the observed GT of the scene each loader shows.
     for tag, role, scene in (("heldout", "train", data.train_scene), ("valscene", "val", data.val_scene)):
         gt = load_ply(REPO_ROOT / cfg.scene[role].gt_ply)
-        wrapper.val_gt_means[tag] = scene.observed_gt(gt, cfg.loss3d.visibility_tol, cfg.eval.num_gt_samples).means
+        wrapper.val_gt[tag] = scene.observed_gt(gt, cfg.loss3d.visibility_tol, cfg.eval.num_gt_samples)
 
     # 16-mixed as in Approach 2: a small initial loss scale, the default 65536 overflows covariance grads.
     plugins = [] if str(cfg.precision) == "32" else [

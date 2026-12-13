@@ -2,7 +2,7 @@ import math
 
 import torch
 
-from thesis_demo.losses import Loss3D, chamfer, mean_log_scale, nearest_neighbors
+from thesis_demo.losses import Loss3D, chamfer, chamfer_metrics, mean_log_scale, nearest_neighbors
 
 
 def test_nearest_neighbors_matches_brute_force():
@@ -18,6 +18,17 @@ def test_chamfer():
     assert torch.equal(idx, torch.arange(10))
     loss, _ = chamfer(gt + torch.tensor([0.0, 0.5, 0.0]), gt)
     assert math.isclose(loss.item(), 2 * 0.25, rel_tol=1e-6)
+
+
+def test_chamfer_metrics():
+    gt = torch.arange(10, dtype=torch.float32)[:, None] * torch.tensor([[10.0, 0.0, 0.0]])
+
+    # One far outlier with zero opacity: it inflates the mean, not the median or the weighted mean.
+    pred = torch.cat([gt + torch.tensor([0.0, 0.5, 0.0]), torch.tensor([[0.0, 100.0, 0.0]])])
+    m = chamfer_metrics(pred, torch.cat([torch.ones(10), torch.zeros(1)]), gt, torch.ones(10), chunk=3)
+    assert m["chamfer"] > 900
+    assert math.isclose(m["chamfer_weighted"], 0.5, rel_tol=1e-6)
+    assert math.isclose(m["chamfer_median"], 0.5, rel_tol=1e-6)
 
 
 def test_mean_log_scale():

@@ -9,7 +9,8 @@ from torch import Tensor, nn
 
 from . import REPO_ROOT, UPSTREAM_ROOT
 from .data import VAL_TAGS
-from .losses import Loss3D, chamfer
+from .gt_gaussians import GTGaussians
+from .losses import Loss3D, chamfer_metrics
 from src.config import RootCfg, load_typed_root_config
 from src.evaluation.metrics import compute_lpips, compute_psnr, compute_ssim
 from src.global_cfg import set_cfg
@@ -100,7 +101,7 @@ class OverfitWrapper(ModelWrapper):
             param.requires_grad = name.startswith(TRAINABLE)
         self._last_output = None
         self.encoder.register_forward_hook(self._capture)
-        self.val_gt_means: dict[str, Tensor] = {}
+        self.val_gt: dict[str, GTGaussians] = {}
         self._zeroshot: dict[str, tuple[dict[str, float], Tensor]] = {}
 
     def _capture(self, module, inputs, output) -> None:
@@ -129,8 +130,9 @@ class OverfitWrapper(ModelWrapper):
     def validation_step(self, batch, batch_idx, dataloader_idx: int = 0):
         tag = VAL_TAGS[dataloader_idx]
         metrics, g, rgb, depth = evaluate_batch(self, batch)
-        if tag in self.val_gt_means:
-            metrics["chamfer"] = chamfer(g.means[0].float(), self.val_gt_means[tag].to(g.means.device))[0].item()
+        if tag in self.val_gt:
+            gt = self.val_gt[tag].to(g.means.device)
+            metrics.update(chamfer_metrics(g.means[0].float(), g.opacities[0].float(), gt.means, gt.opacities))
 
         # The first validation (step 0, before any update) is the zero-shot reference.
         if tag not in self._zeroshot:

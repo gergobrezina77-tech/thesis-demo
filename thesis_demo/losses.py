@@ -26,6 +26,26 @@ def chamfer(
     return loss, pred_to_gt
 
 
+@torch.no_grad()
+def chamfer_metrics(
+    pred: Float[Tensor, "n 3"],
+    pred_opacities: Float[Tensor, " n"],
+    gt: Float[Tensor, "m 3"],
+    gt_opacities: Float[Tensor, " m"],
+    chunk: int = 1024,
+) -> dict[str, float]:
+    # Validation variants of the symmetric Chamfer (squared distances, summed over both directions):
+    # plain mean, opacity-weighted mean (each point weighted by its own opacity), and median.
+    d_pred = ((pred - gt[nearest_neighbors(pred, gt, chunk)]) ** 2).sum(-1)
+    d_gt = ((gt - pred[nearest_neighbors(gt, pred, chunk)]) ** 2).sum(-1)
+    weighted = lambda d, w: ((d * w).sum() / w.sum().clamp(min=1e-8)).item()
+    return {
+        "chamfer": (d_pred.mean() + d_gt.mean()).item(),
+        "chamfer_weighted": weighted(d_pred, pred_opacities) + weighted(d_gt, gt_opacities),
+        "chamfer_median": (d_pred.median() + d_gt.median()).item(),
+    }
+
+
 def mean_log_scale(covariances: Float[Tensor, "*batch 3 3"]) -> Float[Tensor, " *batch"]:
     # Log of the geometric-mean axis length, log(det(cov)) / 6; avoids eigen-decomposition,
     # whose gradient is unstable for the near-isotropic Gaussians DepthSplat predicts.
