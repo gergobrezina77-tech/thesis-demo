@@ -31,6 +31,6 @@ eval:
   num_gt_samples: 200000
 
 wandb:
-  entity: Thesis  # thesis W&B team, never FelixGreg
-  project: thesis-demo
+  entity: greg_brez-technical-university-of-munich  # personal entity, never FelixGreg
+  project: Thesis
   mode: online  # online | offline | disabled

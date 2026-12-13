@@ -83,6 +83,11 @@ class OverfitWrapper(ModelWrapper):
         # `.forward(...)` explicitly, so an instance attribute takes effect.
         adapter_forward = self.encoder.gaussian_adapter.forward
         self.encoder.gaussian_adapter.forward = lambda *a, **kw: fp32_call(adapter_forward, *a, **kw)
+
+        # The FP16 depth predictor overflows to NaN on some DL3DV scenes (ff592398: 17.4 -> 4.6 dB);
+        # it is frozen and not backpropagated, so FP32 there costs speed, hardly memory.
+        depth_forward = self.encoder.depth_predictor.forward
+        self.encoder.depth_predictor.forward = lambda *a, **kw: fp32_call(depth_forward, *a, **kw)
         self.loss3d = loss3d
         self.lambda_3d = lambda_3d
         for name, param in self.named_parameters():
