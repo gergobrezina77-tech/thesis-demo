@@ -9,6 +9,7 @@ from torch import Tensor, nn
 
 from . import REPO_ROOT, UPSTREAM_ROOT
 from .data import VAL_TAGS
+from .free_positions import OffsetHead, apply_offsets
 from .gt_gaussians import GTGaussians
 from .losses import Loss3D, chamfer_metrics
 from src.config import RootCfg, load_typed_root_config
@@ -24,7 +25,7 @@ from src.model.types import Gaussians
 from src.visualization.color_map import apply_color_map_to_image
 from src.visualization.layout import add_border, hcat, vcat
 
-TRAINABLE = "encoder.gaussian_head."
+TRAINABLE = ("encoder.gaussian_head.", "encoder.offset_head.")
 
 
 def load_cfg(cli: list[str] | None = None) -> DictConfig:
@@ -89,7 +90,8 @@ class OverfitWrapper(ModelWrapper):
         # An FP16 adapter loses covariance precision (Approach 2); the encoder calls
         # `.forward(...)` explicitly, so an instance attribute takes effect.
         adapter_forward = self.encoder.gaussian_adapter.forward
-        self.encoder.gaussian_adapter.forward = lambda *a, **kw: fp32_call(adapter_forward, *a, **kw)
+        self.encoder.gaussian_adapter.forward = lambda *a, **kw: self._adapter(adapter_forward, *a, **kw)
+        self._offsets = None
 
         # The FP16 depth predictor overflows to NaN on some DL3DV scenes (ff592398: 17.4 -> 4.6 dB);
         # it is frozen and not backpropagated, so FP32 there costs speed, hardly memory.
@@ -108,12 +110,31 @@ class OverfitWrapper(ModelWrapper):
     def _capture(self, module, inputs, output) -> None:
         self._last_output = output
 
+    def enable_free_positions(self) -> None:
+        # Adds a trainable OffsetHead next to gaussian_head (same input); call after loading the
+        # pretrained weights, so its first layer starts as a copy of gaussian_head's.
+        self.encoder.offset_head = OffsetHead(self.encoder.gaussian_head)
+        self.encoder.offset_head.requires_grad_(True)
+        self.encoder.gaussian_head.register_forward_pre_hook(self._predict_offsets)
+
+    def _predict_offsets(self, module, inputs) -> None:
+        self._offsets = self.encoder.offset_head(inputs[0])
+
+    def _adapter(self, forward, *args, **kwargs):
+        # Adapter positional args: extrinsics, intrinsics, coordinates, depths, ...
+        gaussians = fp32_call(forward, *args, **kwargs)
+        if self._offsets is None:
+            return gaussians
+        return apply_offsets(gaussians, self._offsets, args[0].float(), args[3].float())
+
     def train(self, mode: bool = True):
         # Lightning flips every module to train(); keep the frozen parts in eval mode.
         super().train(mode)
         self.encoder.eval()
         self.losses.eval()
         self.encoder.gaussian_head.train(mode)
+        if hasattr(self.encoder, "offset_head"):
+            self.encoder.offset_head.train(mode)
         return self
 
     def log(self, name: str, value, *args, **kwargs) -> None:
@@ -241,6 +262,7 @@ def evaluate_batch(wrapper: OverfitWrapper, batch: dict) -> tuple[dict[str, floa
 
 
 def build_model(cfg: DictConfig, loss3d: Loss3D | None = None) -> OverfitWrapper:
+    # `free_positions=true` adds the OffsetHead (thesis_demo/free_positions.py).
     _, root = compose_upstream_cfg(cfg)
     encoder, encoder_visualizer = get_encoder(root.model.encoder)
     wrapper = OverfitWrapper(
@@ -254,6 +276,8 @@ def build_model(cfg: DictConfig, loss3d: Loss3D | None = None) -> OverfitWrapper
     bad = [k for k in missing if k.startswith("encoder.")] + list(unexpected)
     if bad:
         raise RuntimeError(f"pretrained checkpoint does not match the model: {bad[:10]}")
+    if cfg.free_positions:
+        wrapper.enable_free_positions()
     return wrapper
 
 
@@ -261,6 +285,6 @@ def load_head(wrapper: OverfitWrapper, ckpt: Path) -> None:
     state = torch.load(ckpt, map_location="cpu")["state_dict"]
     if not state or any(not k.startswith(TRAINABLE) for k in state):
         raise RuntimeError(f"{ckpt} is not a gaussian_head checkpoint")
-    missing, _ = wrapper.load_state_dict(state, strict=False)
-    if any(k.startswith(TRAINABLE) for k in missing):
-        raise RuntimeError(f"{ckpt} misses gaussian_head weights")
+    missing, unexpected = wrapper.load_state_dict(state, strict=False)
+    if any(k.startswith(TRAINABLE) for k in missing) or unexpected:
+        raise RuntimeError(f"{ckpt} does not match the trainable heads (free_positions setting?)")

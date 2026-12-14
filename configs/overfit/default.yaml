@@ -1,5 +1,6 @@
 # python -m thesis_demo.overfit run=photo|photo3d [key=value ...]; scene paths come from scene.yaml.
 run: photo  # photo: photometric loss only, photo3d: + lambda_3d * loss_3d
+free_positions: false  # true: + zero-init 3D offset head, centers can leave DepthSplat's depth ray
 output_dir: null  # default outputs/<run>
 pretrained: pretrained/depthsplat-gs-base-re10kdl3dv-448x768-randview2-6-f8ddd845.pth
 
