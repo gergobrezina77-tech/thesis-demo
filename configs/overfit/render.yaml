@@ -3,7 +3,7 @@ gt_ply: ???  # <scene>/point_cloud/iteration_30000/point_cloud.ply; cameras from
 chunk: ???  # DepthSplat-format DL3DV .torch chunk holding scene_key (real frames only)
 scene_key: ???
 out: ???
-context: ???  # frame indices, 2 views
+context: ???  # frame indices, 2-6 views (checkpoint trained on 2-6)
 target: ???  # 4 views
 heldout: ???  # novel views, disjoint from context and target
 image_shape: [256, 448]
